@@ -1,4 +1,5 @@
 import { supabase } from '../lib/supabase';
+import { createClient } from '@supabase/supabase-js';
 import { Site, Tree, ReportFilters } from '../types';
 
 class SupabaseService {
@@ -204,7 +205,7 @@ class SupabaseService {
     }
   }
 
-  async getTrees(siteIds?: string[]): Promise<Tree[]> {
+  async getTrees(filters: ReportFilters): Promise<Tree[]> {
     try {
       let query = supabase
         .from('trees')
@@ -263,9 +264,26 @@ class SupabaseService {
         `)
         .order('primary_id');
 
-      // Apply site filter if provided
-      if (siteIds && siteIds.length > 0) {
-        query = query.in('client_site_name', siteIds);
+      // Apply server-side filters
+      if (filters.siteIds && filters.siteIds.length > 0) {
+        query = query.in('client_site_name', filters.siteIds);
+      }
+      if (filters.treeSpecies && filters.treeSpecies.length > 0) {
+        query = query.in('species', filters.treeSpecies);
+      }
+      if (filters.healthStatus && filters.healthStatus.length > 0) {
+        query = query.in('health', filters.healthStatus);
+      }
+      if (filters.dateRange?.start) {
+        query = query.gte('last_inspection_date', filters.dateRange.start);
+      }
+      if (filters.dateRange?.end) {
+        query = query.lte('last_inspection_date', filters.dateRange.end);
+      }
+
+      if (filters.searchTerm) {
+        const searchTerm = `%${filters.searchTerm}%`;
+        query = query.or(`species.ilike.${searchTerm},common_name.ilike.${searchTerm},latin_name.ilike.${searchTerm},client_site_name.ilike.${searchTerm}`);
       }
 
       const { data, error } = await query;
@@ -276,7 +294,6 @@ class SupabaseService {
       }
 
       const trees = data?.map(row => this.mapTreeData(row)) || [];
-      
       
       return trees;
     } catch (error) {
@@ -338,31 +355,12 @@ class SupabaseService {
   }
 
   async getFilteredData(filters: ReportFilters): Promise<{ sites: Site[]; trees: Tree[] }> {
-    
     try {
-      // Get sites first
+      // Get all sites for the filter panel
       const sites = await this.getSites();
       
-      // Get trees with site filter if specified
-      let trees = await this.getTrees(filters.siteIds.length > 0 ? filters.siteIds : undefined);
-
-      // Apply additional filters
-      if (filters.treeSpecies && filters.treeSpecies.length > 0) {
-        trees = trees.filter(tree => filters.treeSpecies.includes(tree.species));
-      }
-
-      if (filters.healthStatus && filters.healthStatus.length > 0) {
-        trees = trees.filter(tree => filters.healthStatus.includes(tree.healthStatus));
-      }
-
-      if (filters.dateRange && filters.dateRange.start && filters.dateRange.end) {
-        trees = trees.filter(tree => {
-          const inspectionDate = new Date(tree.lastInspection);
-          const startDate = new Date(filters.dateRange.start);
-          const endDate = new Date(filters.dateRange.end);
-          return inspectionDate >= startDate && inspectionDate <= endDate;
-        });
-      }
+      // Get trees with server-side filtering
+      const trees = await this.getTrees(filters);
 
       return { sites, trees };
     } catch (error) {
@@ -371,28 +369,26 @@ class SupabaseService {
     }
   }
 
-  async testConnection(): Promise<{ success: boolean; message: string; tables?: any[] }> {
+  async testConnection(supabaseUrl: string, supabaseAnonKey: string): Promise<{ success: boolean; message: string; tables?: any[] }> {
     try {
-      // Check if environment variables are properly set
-      const supabaseUrl = import.meta.env.VITE_SUPABASE_URL;
-      const supabaseAnonKey = import.meta.env.VITE_SUPABASE_ANON_KEY;
-      
-      if (!supabaseUrl || !supabaseAnonKey || 
-          supabaseUrl.includes('your-project-id') || 
+      if (!supabaseUrl || !supabaseAnonKey ||
+          supabaseUrl.includes('your-project-id') ||
           supabaseAnonKey.includes('your-anon-public-key')) {
         return {
           success: false,
-          message: 'Supabase environment variables are not properly configured. Please update your .env file with actual Supabase credentials and restart the development server.'
+          message: 'Supabase credentials are not properly configured. Please provide valid Supabase credentials.'
         };
       }
-      
+
+      const testSupabase = createClient(supabaseUrl, supabaseAnonKey);
+
       console.log('🔍 Testing Supabase connection...');
-      
+
       // Test connection by fetching a small amount of data
       const [sitesResult, treesResult, treesCountResult] = await Promise.allSettled([
-        supabase.from('client_site_data').select('client_site_id, client_site_name, address, lat, lon').limit(5),
-        supabase.from('trees').select('primary_id, tree_id, species, client_site_name, latitude, longitude, tree_height_est_m, dbh_cm, health').limit(5),
-        supabase.from('trees').select('primary_id', { count: 'exact', head: true })
+        testSupabase.from('client_site_data').select('client_site_id, client_site_name, address, lat, lon').limit(5),
+        testSupabase.from('trees').select('primary_id, tree_id, species, client_site_name, latitude, longitude, tree_height_est_m, dbh_cm, health').limit(5),
+        testSupabase.from('trees').select('primary_id', { count: 'exact', head: true })
       ]);
 
       const tables = [];
@@ -409,10 +405,10 @@ class SupabaseService {
       }
 
       if (treesResult.status === 'fulfilled' && !treesResult.value.error) {
-        const totalCount = treesCountResult.status === 'fulfilled' && !treesCountResult.value.error 
-          ? treesCountResult.value.count || 0 
+        const totalCount = treesCountResult.status === 'fulfilled' && !treesCountResult.value.error
+          ? treesCountResult.value.count || 0
           : treesResult.value.data?.length || 0;
-          
+
         tables.push({
           name: 'trees',
           recordCount: totalCount,
@@ -437,12 +433,14 @@ class SupabaseService {
           tables: tables
         };
       } else {
+        const sitesError = sitesResult.status === 'fulfilled' ? sitesResult.value.error : sitesResult.reason;
+        const treesError = treesResult.status === 'fulfilled' ? treesResult.value.error : treesResult.reason;
         return {
           success: false,
-          message: 'Supabase connection failed: Unable to access any tables'
+          message: `Supabase connection failed. Error: ${sitesError?.message || treesError?.message || 'Unknown error'}`
         };
       }
-      
+
     } catch (error) {
       return {
         success: false,
