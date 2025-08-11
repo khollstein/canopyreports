@@ -35,22 +35,8 @@ export const SupabaseSettings: React.FC<SupabaseSettingsProps> = ({ onClose }) =
     setConnectionStatus(null);
 
     try {
-      // Temporarily update environment variables for testing
-      const originalUrl = import.meta.env.VITE_SUPABASE_URL;
-      const originalKey = import.meta.env.VITE_SUPABASE_ANON_KEY;
-      
-      // @ts-ignore - Temporarily modify env vars for testing
-      import.meta.env.VITE_SUPABASE_URL = supabaseUrl;
-      import.meta.env.VITE_SUPABASE_ANON_KEY = supabaseKey;
-
-      const result = await supabaseService.testConnection();
+      const result = await supabaseService.testConnection(supabaseUrl, supabaseKey);
       setConnectionStatus(result);
-
-      // Restore original values
-      // @ts-ignore
-      import.meta.env.VITE_SUPABASE_URL = originalUrl;
-      import.meta.env.VITE_SUPABASE_ANON_KEY = originalKey;
-
     } catch (error) {
       setConnectionStatus({
         success: false,

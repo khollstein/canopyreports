@@ -20,6 +20,11 @@ import {
   Database
 } from 'lucide-react';
 import { SupabaseSettings } from '../Settings/SupabaseSettings';
+import { InfoPanel } from './InfoPanel';
+import { StatsSummary } from './StatsSummary';
+import { DashboardToolbar } from './DashboardToolbar';
+import { useMapBounds } from '../../hooks/useMapBounds';
+import { useDashboardStats } from '../../hooks/useDashboardStats';
 
 export const MapDashboard: React.FC = () => {
   const navigate = useNavigate();
@@ -27,6 +32,7 @@ export const MapDashboard: React.FC = () => {
     siteIds: [],
     treeSpecies: [],
     healthStatus: [],
+    searchTerm: '',
     dateRange: {
       start: '2023-01-01',
       end: new Date().toISOString().split('T')[0]
@@ -36,125 +42,16 @@ export const MapDashboard: React.FC = () => {
   const [selectedTree, setSelectedTree] = useState<Tree | null>(null);
   const [selectedSite, setSelectedSite] = useState<Site | null>(null);
   const [activeModal, setActiveModal] = useState<string | null>(null);
-  const [searchTerm, setSearchTerm] = useState('');
   const [showSupabaseSettings, setShowSupabaseSettings] = useState(false);
 
-  // Get ALL data without any filters to ensure we load everything
-  const { sites: allSites, trees: allTrees, loading, error } = useReportData({
-    siteIds: [], // Load ALL sites
-    treeSpecies: [], // Load ALL trees
-    healthStatus: [],
-    dateRange: {
-      start: '2020-01-01',
-      end: new Date().toISOString().split('T')[0]
-    }
-  });
+  const { sites: allSites, trees: allTrees, loading, error } = useReportData(filters);
 
-  // Apply filters client-side for performance - show all data but filter display
-  const filteredData = useMemo(() => {
-    // Always show all sites for context
-    const sitesToShow = [...allSites];
-    
-    // Filter trees based on selected criteria
-    let treesToShow = [...allTrees];
-
-    // Filter trees by selected sites
-    if (filters.siteIds.length > 0) {
-      treesToShow = treesToShow.filter(tree => {
-        return filters.siteIds.includes(tree.siteId);
-      });
-    }
-
-    // Filter by species
-    if (filters.treeSpecies.length > 0) {
-      treesToShow = treesToShow.filter(tree => 
-        filters.treeSpecies.includes(tree.species)
-      );
-    }
-
-    // Filter by health status
-    if (filters.healthStatus.length > 0) {
-      treesToShow = treesToShow.filter(tree => 
-        filters.healthStatus.includes(tree.healthStatus?.toLowerCase())
-      );
-    }
-
-    // Filter by date range
-    if (filters.dateRange.start) {
-      treesToShow = treesToShow.filter(tree => {
-        const treeDate = tree.lastInspection || tree.plantedDate;
-        return treeDate && new Date(treeDate) >= new Date(filters.dateRange.start);
-      });
-    }
-
-    if (filters.dateRange.end) {
-      treesToShow = treesToShow.filter(tree => {
-        const treeDate = tree.lastInspection || tree.plantedDate;
-        return treeDate && new Date(treeDate) <= new Date(filters.dateRange.end);
-      });
-    }
-
-    return {
-      filteredTrees: treesToShow,
-      filteredSites: sitesToShow // Always show all sites
-    };
-  }, [allTrees, allSites, filters.siteIds, filters.treeSpecies, filters.healthStatus, filters.dateRange.start, filters.dateRange.end]);
-
-  const { filteredTrees, filteredSites } = filteredData;
-
-  // Calculate map bounds based on all sites (for consistent view)
-  const mapBounds = useMemo(() => {
-    const siteCoordinates: Array<{lat: number, lng: number}> = [];
-    
-    // Use all sites for consistent map bounds
-    allSites.forEach(site => {
-      if (site.latitude != null && site.longitude != null) {
-        const lat = Number(site.latitude);
-        const lng = Number(site.longitude);
-        
-        if (!isNaN(lat) && !isNaN(lng) && 
-            isFinite(lat) && isFinite(lng) &&
-            lat >= -90 && lat <= 90 &&
-            lng >= -180 && lng <= 180) {
-          siteCoordinates.push({ lat: site.latitude, lng: site.longitude });
-        }
-      }
-    });
-    
-    if (siteCoordinates.length === 0) return null;
-
-    const lats = siteCoordinates.map(coord => coord.lat);
-    const lngs = siteCoordinates.map(coord => coord.lng);
-
-    const bounds = {
-      north: Math.max(...lats),
-      south: Math.min(...lats),
-      east: Math.max(...lngs),
-      west: Math.min(...lngs)
-    };
-    
-    if (!isFinite(bounds.north) || !isFinite(bounds.south) || 
-        !isFinite(bounds.east) || !isFinite(bounds.west)) {
-      return null;
-    }
-    
-    return bounds;
-  }, [allSites]); // Only depends on all sites for consistent bounds
-
-  // Calculate stats based on filtered data
-  const stats = useMemo(() => ({
-    totalTrees: filteredTrees.length,
-    activeSites: filteredSites.filter(site => site.status === 'active').length,
-    treesNeedingWork: filteredTrees.filter(tree => 
-      tree.workPruning || tree.workRemoval || tree.workTesting || tree.workMonitoring
-    ).length,
-    healthDistribution: {
-      excellent: filteredTrees.filter(t => t.healthStatus === 'excellent').length,
-      good: filteredTrees.filter(t => t.healthStatus === 'good').length,
-      fair: filteredTrees.filter(t => t.healthStatus === 'fair').length,
-      poor: filteredTrees.filter(t => t.healthStatus === 'poor').length
-    }
-  }), [filteredSites, filteredTrees]);
+  // The server now does the heavy lifting of filtering.
+  // We can use the returned data directly.
+  const filteredTrees = allTrees;
+  const filteredSites = allSites;
+  const mapBounds = useMapBounds(allSites);
+  const stats = useDashboardStats(filteredSites, filteredTrees);
 
   // Load filters from URL on component mount
   useEffect(() => {
@@ -178,10 +75,15 @@ export const MapDashboard: React.FC = () => {
     }
   }, []);
 
+  const handleClearSelection = () => {
+    setSelectedTree(null);
+    setSelectedSite(null);
+  };
+
   const handleTreeSelect = (tree: Tree) => {
     setSelectedTree(tree);
     // Find site by matching normalized IDs
-    const site = sites.find(s => s.id === tree.siteId);
+    const site = allSites.find(s => s.id === tree.siteId);
     setSelectedSite(site || null);
   };
 
@@ -376,122 +278,16 @@ export const MapDashboard: React.FC = () => {
           />
         </div>
 
-        {/* Left Toolbar */}
-        <div className="absolute left-4 top-4 z-30">
-          <div className="bg-gray-900/90 backdrop-blur-md rounded-xl border border-gray-700/50 shadow-2xl p-2 space-y-1">
-            {toolbarButtons.map((button) => {
-              const Icon = button.icon;
-              return (
-                <div key={button.id} className="relative group">
-                  <button
-                    onClick={button.action}
-                    className="w-12 h-12 flex items-center justify-center text-gray-400 hover:text-white hover:bg-gray-700/50 rounded-lg transition-all duration-200"
-                  >
-                    <Icon className="h-5 w-5" />
-                  </button>
-                  
-                  {/* Tooltip */}
-                  <div className="absolute left-full ml-3 top-1/2 transform -translate-y-1/2 opacity-0 group-hover:opacity-100 transition-opacity duration-200 pointer-events-none z-50">
-                    <div className="bg-gray-900/95 backdrop-blur-md text-white px-3 py-2 rounded-lg shadow-xl border border-gray-700/50 whitespace-nowrap">
-                      <div className="font-medium text-sm">{button.label}</div>
-                      <div className="text-xs text-gray-400 mt-1">{button.description}</div>
-                    </div>
-                    <div className="absolute right-full top-1/2 transform -translate-y-1/2 w-0 h-0 border-t-4 border-b-4 border-r-4 border-transparent border-r-gray-900/95"></div>
-                  </div>
-                </div>
-              );
-            })}
-          </div>
-        </div>
+        <DashboardToolbar buttons={toolbarButtons} />
 
-        {/* Floating Stats Summary */}
-        <div className="absolute top-4 left-1/2 transform -translate-x-1/2 z-30">
-          <div className="bg-gray-900/90 backdrop-blur-md text-white px-6 py-3 rounded-xl shadow-2xl border border-gray-700/50">
-            <div className="flex items-center space-x-6 text-sm">
-              <div className="flex items-center space-x-2">
-                <TreePine className="h-4 w-4 text-emerald-400" />
-                <span>{stats.totalTrees} Trees</span>
-              </div>
-              <div className="flex items-center space-x-2">
-                <MapPin className="h-4 w-4 text-blue-400" />
-                <span>{stats.activeSites} Sites</span>
-              </div>
-              {stats.treesNeedingWork > 0 && (
-                <div className="flex items-center space-x-2">
-                  <Activity className="h-4 w-4 text-amber-400" />
-                  <span>{stats.treesNeedingWork} Need Work</span>
-                </div>
-              )}
-            </div>
-          </div>
-        </div>
+        <StatsSummary stats={stats} />
 
-        {/* Selected Tree/Site Info */}
-        {(selectedTree || selectedSite) && (
-          <div className="absolute bottom-4 right-4 z-30">
-            <div className="bg-gray-900/95 backdrop-blur-md rounded-xl border border-gray-700/50 shadow-2xl p-4 max-w-sm">
-              {selectedTree && (
-                <div>
-                  <h3 className="text-lg font-semibold text-white">Tree {selectedTree.id}</h3>
-                  <p className="text-sm text-gray-300 mb-2">{selectedTree.species}</p>
-                  <div className="space-y-1 text-sm">
-                    <div className="flex justify-between">
-                      <span className="text-gray-400">Height:</span>
-                      <span className="text-white">{selectedTree.height?.toFixed(1)}m</span>
-                    </div>
-                    <div className="flex justify-between">
-                      <span className="text-gray-400">Health:</span>
-                      <span className={`capitalize ${
-                        selectedTree.healthStatus === 'excellent' ? 'text-green-400' :
-                        selectedTree.healthStatus === 'good' ? 'text-blue-400' :
-                        selectedTree.healthStatus === 'fair' ? 'text-yellow-400' : 'text-red-400'
-                      }`}>
-                        {selectedTree.healthStatus}
-                      </span>
-                    </div>
-                  </div>
-                  <button
-                    onClick={() => navigate(`/tree/${selectedTree.id}`)}
-                    className="mt-3 w-full px-3 py-2 bg-blue-600 hover:bg-blue-700 text-white rounded-lg text-sm transition-colors"
-                  >
-                    View Full Report
-                  </button>
-                </div>
-              )}
-              
-              {selectedSite && !selectedTree && (
-                <div>
-                  <h3 className="text-lg font-semibold text-white">{selectedSite.name}</h3>
-                  <p className="text-sm text-gray-300 mb-2">{selectedSite.location}</p>
-                  <div className="space-y-1 text-sm">
-                    <div className="flex justify-between">
-                      <span className="text-gray-400">Status:</span>
-                      <span className={selectedSite.status === 'active' ? 'text-green-400' : 'text-gray-400'}>
-                        {selectedSite.status}
-                      </span>
-                    </div>
-                    <div className="flex justify-between">
-                      <span className="text-gray-400">Trees:</span>
-                      <span className="text-white">
-                        {filteredTrees.filter(t => t.siteId === selectedSite.id).length}
-                      </span>
-                    </div>
-                  </div>
-                </div>
-              )}
-              
-              <button
-                onClick={() => {
-                  setSelectedTree(null);
-                  setSelectedSite(null);
-                }}
-                className="absolute top-2 right-2 text-gray-400 hover:text-white"
-              >
-                ×
-              </button>
-            </div>
-          </div>
-        )}
+        <InfoPanel
+          selectedTree={selectedTree}
+          selectedSite={selectedSite}
+          filteredTrees={filteredTrees}
+          onClearSelection={handleClearSelection}
+        />
       </div>
 
       {/* Modal Overlays */}
@@ -507,7 +303,7 @@ export const MapDashboard: React.FC = () => {
                 </div>
                 <div className="flex-1 overflow-hidden">
                   <ModernFilterPanel
-                    sites={sites}
+                    sites={allSites}
                     trees={allTrees}
                     filters={filters}
                     onFiltersChange={setFilters}
@@ -533,8 +329,8 @@ export const MapDashboard: React.FC = () => {
                     <input
                       type="text"
                       placeholder="Search by tree ID, species, or site name..."
-                      value={searchTerm}
-                      onChange={(e) => setSearchTerm(e.target.value)}
+                      value={filters.searchTerm}
+                      onChange={(e) => setFilters(prev => ({ ...prev, searchTerm: e.target.value }))}
                       className="w-full px-3 py-2 bg-gray-800 border border-gray-600 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-blue-500 text-white placeholder-gray-400"
                     />
                   </div>
